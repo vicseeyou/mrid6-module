@@ -81,7 +81,7 @@ class MaintenancePanel(Gtk.Box):
         update_title.add_css_class("card-title")
         update_title_box.append(update_title)
         update_subtitle = Gtk.Label(
-            label="从项目的公开发布源检查“驯龙高手”软件包的新版本；只更新本软件包，不修改其他系统配置。",
+            label="从项目的 GitHub Releases 检查“驯龙高手”软件包的最新正式版本；只更新本软件包，不修改其他系统配置。",
             xalign=0, wrap=True,
         )
         update_subtitle.add_css_class("page-subtitle")
@@ -286,7 +286,7 @@ class MaintenancePanel(Gtk.Box):
         content.append(heading)
         notes = self.update_status.get("notes") or ""
         detail = (
-            f"下载地址固定为项目的公开发布源；下载后会校验版本、文件大小、SHA256 和包内元数据，"
+            f"下载地址固定为项目 GitHub Releases 的附件；下载后会校验版本、文件大小、SHA256 和包内元数据，"
             f"通过后由 pacman 安装{size_text}。\n"
             "更新只会替换本软件包及其 root 修复组件；不会切换显卡模式、卸载驱动或重启电脑。"
             "安装完成后需要关闭并重新打开“驯龙高手”，并按提示注销重新登录或重启 Plasma。\n"

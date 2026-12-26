@@ -1,9 +1,9 @@
-"""Read-only update checks and shared validation for 驯龙高手.
+"""Read-only update checks for 驯龙高手 using fixed GitHub Releases data.
 
 The graphical application uses this module to fetch and display release
 information.  The root-owned updater deliberately carries its own copy so it
 never imports code from a user-writable application directory.  Only the fixed
-public GitHub release source is used; callers cannot pass arbitrary URLs,
+public GitHub Releases API is used; callers cannot pass arbitrary URLs,
 versions or paths.
 """
 
@@ -15,31 +15,27 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-APP_VERSION = "2026.12.20-5"
+APP_VERSION = "2026.12.26-1"
 PACKAGE_NAME = "mrid6-gpu-mode-switch"
 REPO = "vicseeyou/mrid6-module"
-REF = "main"
-API_ROOT = f"https://api.github.com/repos/{REPO}/contents"
-RAW_ROOT = f"https://raw.githubusercontent.com/{REPO}/{REF}"
-MANIFEST_NAME = "updates/latest.json"
-MANIFEST_URLS = (
-    f"{API_ROOT}/{MANIFEST_NAME}?ref={REF}",
-    f"{RAW_ROOT}/{MANIFEST_NAME}",
-)
+API_ROOT = f"https://api.github.com/repos/{REPO}"
+RELEASES_LATEST_URL = f"{API_ROOT}/releases/latest"
 ALLOWED_HOSTS = frozenset({
     "api.github.com",
-    "raw.githubusercontent.com",
     "github.com",
+    "release-assets.githubusercontent.com",
     "objects.githubusercontent.com",
 })
-MAX_MANIFEST_BYTES = 64 * 1024
+MAX_RELEASE_BYTES = 512 * 1024
 MAX_PACKAGE_BYTES = 128 * 1024 * 1024
 MAX_NOTES_CHARS = 2000
 VERSION_RE = re.compile(r"^(\d{4})\.(\d{2})\.(\d{2})-(\d+)$")
+TAG_RE = re.compile(r"^v(\d{4})\.(\d{2})\.(\d{2})-(\d+)$")
 FILE_RE = re.compile(
     r"^mrid6-gpu-mode-switch-(\d{4}\.\d{2}\.\d{2}-\d+)-x86_64\.pkg\.tar\.zst$"
 )
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+DIGEST_RE = re.compile(r"^sha256:([0-9a-f]{64})$")
 
 
 class UpdateError(RuntimeError):
@@ -60,57 +56,97 @@ def package_filename(version):
     return f"{PACKAGE_NAME}-{version}-x86_64.pkg.tar.zst"
 
 
-def package_urls(version):
-    filename = package_filename(version)
-    return (
-        f"{API_ROOT}/dist/{filename}?ref={REF}",
-        f"{RAW_ROOT}/dist/{filename}",
-    )
-
-
-def validate_manifest(data):
-    """Validate the fixed release manifest schema and return clean fields."""
-    if not isinstance(data, dict):
-        raise UpdateError("更新清单格式无效。")
-    if data.get("schema") != 1:
-        raise UpdateError("更新清单版本不受支持。")
-    if data.get("package") != PACKAGE_NAME:
-        raise UpdateError("更新清单不是“驯龙高手”的软件包。")
-    version = data.get("version")
+def release_tag(version):
     version_key(version)
+    return f"v{version}"
+
+
+def validate_release(data):
+    """Validate a GitHub Releases API response and return clean fields."""
+    if not isinstance(data, dict):
+        raise UpdateError("更新信息格式无效。")
+    if data.get("draft") is not False or data.get("prerelease") is not False:
+        raise UpdateError("只接受已发布的正式版本，不安装草稿或预发布版本。")
+    tag = data.get("tag_name")
+    if not isinstance(tag, str) or not TAG_RE.fullmatch(tag):
+        raise UpdateError("发布标签格式无效。")
+    version = tag[1:]
     filename = package_filename(version)
-    if data.get("file") != filename:
-        raise UpdateError("更新清单中的文件名与版本不匹配。")
-    size = data.get("size")
+    assets = data.get("assets")
+    if not isinstance(assets, list):
+        raise UpdateError("更新信息缺少软件包附件列表。")
+    matches = [asset for asset in assets
+               if isinstance(asset, dict) and asset.get("name") == filename]
+    if len(matches) != 1:
+        raise UpdateError("发布中缺少唯一匹配当前版本的软件包附件。")
+    asset = matches[0]
+    size = asset.get("size")
     if isinstance(size, bool) or not isinstance(size, int) or not 0 < size <= MAX_PACKAGE_BYTES:
-        raise UpdateError("更新清单中的软件包大小无效。")
-    digest = data.get("sha256")
-    if not isinstance(digest, str) or not SHA256_RE.fullmatch(digest):
-        raise UpdateError("更新清单中的 SHA256 无效。")
-    notes = data.get("notes", "")
-    if not isinstance(notes, str) or len(notes) > MAX_NOTES_CHARS:
+        raise UpdateError("发布附件中的软件包大小无效。")
+    digest = asset.get("digest")
+    match = DIGEST_RE.fullmatch(digest) if isinstance(digest, str) else None
+    if not match:
+        raise UpdateError("发布附件缺少可用的 SHA256 摘要。")
+    asset_id = asset.get("id")
+    if isinstance(asset_id, bool) or not isinstance(asset_id, int) or asset_id <= 0:
+        raise UpdateError("发布附件 ID 无效。")
+    notes = data.get("body", "")
+    if not isinstance(notes, str):
         raise UpdateError("更新说明格式无效。")
     return {
         "version": version,
+        "tag": tag,
         "file": filename,
         "size": size,
-        "sha256": digest,
-        "notes": notes.strip(),
+        "sha256": match.group(1),
+        "asset_id": asset_id,
+        "notes": notes.strip()[:MAX_NOTES_CHARS],
+        "release_url": f"https://github.com/{REPO}/releases/tag/{tag}",
     }
+
+
+def package_urls(release):
+    """Return the fixed download URLs for a validated release."""
+    asset_id = release.get("asset_id")
+    if isinstance(asset_id, bool) or not isinstance(asset_id, int) or asset_id <= 0:
+        raise UpdateError("发布附件 ID 无效。")
+    version = release.get("version")
+    filename = package_filename(version)
+    if release.get("file") != filename:
+        raise UpdateError("发布附件文件名与版本不匹配。")
+    tag = release_tag(version)
+    return (
+        f"{API_ROOT}/releases/assets/{asset_id}",
+        f"https://github.com/{REPO}/releases/download/{tag}/{filename}",
+    )
+
+
+def _is_allowed_url(url):
+    try:
+        parts = urllib.parse.urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return False
+    return (
+        parts.scheme == "https"
+        and parts.hostname in ALLOWED_HOSTS
+        and port in (None, 443)
+        and not parts.username
+        and not parts.password
+    )
 
 
 class _SafeRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        parts = urllib.parse.urlsplit(newurl)
-        if parts.scheme != "https" or parts.hostname not in ALLOWED_HOSTS:
+        if not _is_allowed_url(newurl):
             raise UpdateError("更新地址重定向到了不受信任的主机。")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 # Building a new opener per call keeps tests independent of global state.
 def open_url(url, *, accept=None, timeout=20):
-    if urllib.parse.urlsplit(url).scheme != "https":
-        raise UpdateError("更新只允许使用 HTTPS。")
+    if not _is_allowed_url(url):
+        raise UpdateError("更新只允许使用固定的 HTTPS 地址。")
     headers = {"User-Agent": f"{PACKAGE_NAME}/{APP_VERSION}"}
     if accept:
         headers["Accept"] = accept
@@ -119,46 +155,50 @@ def open_url(url, *, accept=None, timeout=20):
     return opener.open(request, timeout=timeout)
 
 
-def fetch_manifest(opener=open_url):
-    """Fetch and validate the public manifest, trying the API first."""
-    errors = []
-    for index, url in enumerate(MANIFEST_URLS):
-        try:
-            accept = "application/vnd.github.raw+json" if "api.github.com" in url else None
-            with opener(url, accept=accept) as response:
-                raw = response.read(MAX_MANIFEST_BYTES + 1)
-            if len(raw) > MAX_MANIFEST_BYTES:
-                raise UpdateError("更新清单过大。")
-            return validate_manifest(json.loads(raw.decode("utf-8")))
-        except (OSError, ValueError, UpdateError, urllib.error.URLError) as exc:
-            errors.append(str(exc))
-    raise UpdateError(
-        "无法获取更新信息，请检查网络连接；如果仓库尚未公开也会检查失败。"
-        + (f"（{errors[-1]}）" if errors else "")
-    )
+def fetch_release(opener=open_url):
+    """Fetch and validate the latest published GitHub Release."""
+    try:
+        with opener(RELEASES_LATEST_URL,
+                    accept="application/vnd.github+json") as response:
+            raw = response.read(MAX_RELEASE_BYTES + 1)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            raise UpdateError("尚未找到已发布的正式版本。") from exc
+        raise UpdateError(f"无法获取更新信息（HTTP {exc.code}），请稍后重试。") from exc
+    except (OSError, ValueError, urllib.error.URLError) as exc:
+        raise UpdateError("无法获取更新信息，请检查网络连接：" + str(exc)) from exc
+    if len(raw) > MAX_RELEASE_BYTES:
+        raise UpdateError("更新信息过大。")
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise UpdateError("更新信息格式无效。") from exc
+    return validate_release(data)
 
 
-def check_for_update(current_version=APP_VERSION, *, fetch=fetch_manifest):
+def check_for_update(current_version=APP_VERSION, *, fetch=fetch_release):
     """Return a UI-friendly status dict without downloading anything."""
     try:
         current_key = version_key(current_version)
     except UpdateError:
         return {"state": "error", "text": "无法检查更新", "detail": "当前版本号格式无效。"}
     try:
-        manifest = fetch()
-        target_key = version_key(manifest["version"])
+        release = fetch()
+        target_key = version_key(release["version"])
     except (OSError, ValueError, UpdateError, urllib.error.URLError) as exc:
         return {"state": "error", "text": "无法检查更新", "detail": str(exc)}
     if target_key > current_key:
         return {
             "state": "available",
             "text": "发现新版本",
-            "detail": "新版本：" + manifest["version"],
-            "version": manifest["version"],
-            "size": manifest["size"],
-            "sha256": manifest["sha256"],
-            "notes": manifest["notes"],
-            "file": manifest["file"],
+            "detail": "新版本：" + release["version"],
+            "version": release["version"],
+            "size": release["size"],
+            "sha256": release["sha256"],
+            "notes": release["notes"],
+            "file": release["file"],
+            "tag": release["tag"],
+            "release_url": release["release_url"],
         }
     if target_key == current_key:
         return {
@@ -169,5 +209,5 @@ def check_for_update(current_version=APP_VERSION, *, fetch=fetch_manifest):
     return {
         "state": "latest",
         "text": "已是最新版本",
-        "detail": f"当前版本 {current_version} 高于发布版本 {manifest['version']}。",
+        "detail": f"当前版本 {current_version} 高于发布版本 {release['version']}。",
     }

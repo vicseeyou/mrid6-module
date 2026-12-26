@@ -1,7 +1,7 @@
 # Maintainer: local build
 pkgname=mrid6-gpu-mode-switch
-pkgver=2026.12.20
-pkgrel=5
+pkgver=2026.12.26
+pkgrel=1
 pkgdesc="驯龙高手: MRID6 GPU mode, keyboard light and system repair center"
 arch=('x86_64')
 url=""

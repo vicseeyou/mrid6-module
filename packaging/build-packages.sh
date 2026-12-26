@@ -51,8 +51,6 @@ fi
 
 rm -f "$out"/mrid6-gpu-mode-switch-*.pkg.tar.*
 cp -a "${built[0]}" "$out/"
-/usr/bin/python3 "$root/packaging/make-update-manifest.py" \
-  "$out/$(basename -- "${built[0]}")" "$root/updates/latest.json"
 
-printf '\nBuilt package in %s:\n' "$out"
-ls -lh "$out"/mrid6-gpu-mode-switch-*.pkg.tar.* "$root/updates/latest.json"
+printf '\nBuilt package in %s (not tracked in git; publish it to GitHub Releases):\n' "$out"
+ls -lh "$out"/mrid6-gpu-mode-switch-*.pkg.tar.*

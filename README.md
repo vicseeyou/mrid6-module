@@ -7,17 +7,17 @@
 
 ## 安装方式
 
-推荐使用仓库中自带的本地 Arch/CachyOS 软件包（只需在构建时使用本目录的源码，安装后不依赖源码目录）：
+推荐安装 GitHub Releases 发布的 Arch/CachyOS 软件包（安装后不依赖源码目录），也可以从本目录源码构建本地包。仓库的主打包入口是 `packaging/build-packages.sh`，构建“驯龙高手”软件包；它已经内置 KDE 通用“热点”按钮修复（私有 `plasma-nm` 补丁库和 Plasma 用户服务启动器），**只需安装这一个包**即可。`packaging/build-plasma-nm.sh` 仅用于维护者重建这个私有库，不安装替换系统 `plasma-nm`，详见[热点补丁说明](packaging/plasma-nm/README.md)。
 
-本仓库的主打包入口是 `packaging/build-packages.sh`，构建“驯龙高手”软件包；它已经内置 KDE 通用“热点”按钮修复（私有 `plasma-nm` 补丁库和 Plasma 用户服务启动器），**只需安装这一个包**即可。`packaging/build-plasma-nm.sh` 仅用于维护者重建这个私有库，不安装替换系统 `plasma-nm`，详见[热点补丁说明](packaging/plasma-nm/README.md)。
+从 [GitHub Releases](https://github.com/vicseeyou/mrid6-module/releases/latest) 获取最新正式版安装包（附件名为 `mrid6-gpu-mode-switch-<版本>-x86_64.pkg.tar.zst`），下载后执行 `sudo pacman -U <下载的软件包路径>`。也可以在源码目录本地构建：
 
 ```bash
 # 在 mrid6-module 目录
-./packaging/build-packages.sh          # 生成 dist/mrid6-gpu-mode-switch-*.pkg.tar.zst
+./packaging/build-packages.sh          # 生成本地 dist/mrid6-gpu-mode-switch-*.pkg.tar.zst（不入库）
 sudo pacman -U dist/mrid6-gpu-mode-switch-*.pkg.tar.zst
 ```
 
-`dist/mrid6-gpu-mode-switch-2026.12.20-5-x86_64.pkg.tar.zst` 已包含 KDE 通用“热点”按钮修复、内核升级后的重启提示和应用内更新功能，**不需要再安装单独的 `plasma-nm` 本地包**。安装或升级后注销重新登录（或执行 `systemctl --user restart plasma-plasmashell.service`）即可生效。
+GitHub Releases 中的 `mrid6-gpu-mode-switch-2026.12.26-1-x86_64.pkg.tar.zst` 已包含 KDE 通用“热点”按钮修复、内核升级后的重启提示和应用内更新功能，**不需要再安装单独的 `plasma-nm` 本地包**。安装或升级后注销重新登录（或执行 `systemctl --user restart plasma-plasmashell.service`）即可生效。
 
 ### 内建的 KDE 热点修复
 
@@ -51,11 +51,11 @@ rm -f ~/Desktop/mrid6-gpu-mode-switch.desktop
 - UPower 正式服务
 - DNS（NetworkManager + systemd-resolved）
 - Wi‑Fi 热点恢复（WiFi-Share 备用配置、接口重建和信道同步，需选择已连接上游 Wi‑Fi 的网卡；通用“热点”按钮修复已内置于本软件包）
-- 应用更新（顶部卡片，不在勾选列表中）：自动或手动检查公开发布源，确认后下载、校验并安装新版“驯龙高手”软件包；只更新本软件包，不自动重启
+- 应用更新（顶部卡片，不在勾选列表中）：自动或手动检查 GitHub Releases 中的正式版本，确认后下载、校验并安装新版“驯龙高手”软件包；只更新本软件包，不自动重启
 
 修复页只调用随软件包安装的固定组件（`/usr/lib/mrid6-module/mrid6-module-maintenance.py` 和 `/usr/lib/mrid6-module/mrid6-module-tools/`）；界面不执行自定义命令，不向 root 传路径或用户名，桌面用户名取自 pkexec。上方“安装所选修复”会先弹出确认说明再执行，并显示结果；首次打开会自动勾选需要处理的项目。DNS 已配置为由 NetworkManager 配合 systemd-resolved 管理；不要直接编辑 `/etc/resolv.conf`，它应指向 systemd-resolved stub。
 
-“应用更新”卡片只访问固定的公开 GitHub 发布源 `https://github.com/vicseeyou/mrid6-module` 的 `main` 分支（清单 `updates/latest.json` 与对应软件包），下载后校验版本、文件名、大小、SHA256 和包内元数据，再通过 root 白名单工具执行 `pacman -U`；界面同样不向 root 传任意路径、版本或 URL。root 更新工具不接受参数、不从界面目录导入代码，并使用独立校验逻辑。更新完成后不会自动重启电脑或切换显卡模式，请重新打开“驯龙高手”并按提示注销重新登录或重启 Plasma。若仓库尚未公开或网络不可用，检查更新会显示明确错误而不是继续下载。
+“应用更新”卡片只访问固定的公开 GitHub Releases API `https://api.github.com/repos/vicseeyou/mrid6-module/releases/latest`；忽略草稿与预发布版本，只接受 `vYYYY.MM.DD-N` 标签和严格匹配版本号的唯一软件包附件（`mrid6-gpu-mode-switch-<版本>-x86_64.pkg.tar.zst`）。root 更新工具从该 Release 的固定 HTTPS 附件地址下载，校验版本、文件名、大小、SHA256（GitHub 附件 `digest`）和包内元数据后，再通过白名单工具执行 `pacman -U`；界面同样不向 root 传任意路径、版本或 URL。root 更新工具不接受参数、不从界面目录导入代码，并使用独立校验逻辑。更新完成后不会自动重启电脑或切换显卡模式，请重新打开“驯龙高手”并按提示注销重新登录或重启 Plasma。若尚未发布正式版本或网络不可用，检查更新会显示明确错误而不是继续下载。
 
 ## 日常使用
 
@@ -96,8 +96,8 @@ python3 -I ./install-kernel-dkms.py
 | `gpu-mode-switch.py` | “驯龙高手”主窗口：硬件控制页与设置与修复页，含顶部页切换器和右上角菜单。 |
 | `maintenance_panel.py` | 设置与修复页：项目状态、确认说明、执行结果和上游 Wi‑Fi 网卡选择。 |
 | `system_maintenance.py` | 修复项目清单、只读状态检查、受限的 root 命令构造与执行。 |
-| `app_updater.py` | 应用更新检查：读取固定的公开清单、比较版本并返回界面状态；不执行安装。 |
-| `update-application.py` | 仅 root 运行的更新工具：固定 HTTPS 来源下载，校验版本、大小、SHA256 和包内元数据后调用 `pacman -U`；不自动重启。 |
+| `app_updater.py` | 应用更新检查：读取固定的 GitHub Releases 最新正式版本、比较版本并返回界面状态；不执行安装。 |
+| `update-application.py` | 仅 root 运行的更新工具：从项目 GitHub Releases 的固定 HTTPS 附件地址下载，校验文件名、版本、大小、SHA256（附件 `digest`）和包内元数据后调用 `pacman -U`；不接受参数，不自动重启。 |
 | `install-system-maintenance.py` / `system_maintenance_dispatcher.py` | 从源码安装仅 root 可修改的固定修复组件，以及验收白名单修复 ID 的 root 分发器（软件包直接提供这些文件）。 |
 | `app_icon.py` / `long.svg` | “驯龙高手”统一应用图标与窗口/托盘图标路径。 |
 | `keyboard_light_panel.py` | 键盘灯卡片组件，供驯龙高手使用。 |
@@ -107,10 +107,12 @@ python3 -I ./install-kernel-dkms.py
 | `tray-app.py` | 右下角托盘部件：提供“打开驯龙高手”和“退出驯龙高手（停止灯效并恢复）”。 |
 | `ui_theme.py` | 驯龙高手 GTK 样式。 |
 | `install-gpu-mode-switch.sh` | 源码方式的桌面用户安装脚本：安装驯龙高手、托盘部件、菜单项、设置页内置安装器和仅 root 可修改的修复组件；仅在 root 组件缺失或不一致时请求一次管理员授权。 |
-| `packaging/mrid6-gpu-mode-switch/` / `packaging/build-packages.sh` | “驯龙高手”本地 pacman 包的 PKGBUILD、安装消息和构建脚本（内含 KDE 热点修复私有库与启动器）；构建时自动移除 `.BUILDINFO` 并生成 `updates/latest.json`。 |
-| `packaging/strip-buildinfo.py` / `packaging/make-update-manifest.py` | 打包辅助脚本：移除构建机的 `.BUILDINFO` 软件清单并同步重建 `.MTREE`；生成供应用更新检查使用的清单。 |
-| `updates/latest.json` / `updates/notes.txt` | 公开仓库中的更新清单和构建时写入清单的更新说明。 |
+| `packaging/mrid6-gpu-mode-switch/` / `packaging/build-packages.sh` | “驯龙高手”本地 pacman 包的 PKGBUILD、安装消息和构建脚本（内含 KDE 热点修复私有库与启动器）；构建时自动移除 `.BUILDINFO` 并同步重建 `.MTREE`，产物只留在本地 `dist/`，不入库。 |
+| `packaging/strip-buildinfo.py` / `packaging/publish-release.py` | 打包与发布辅助脚本：移除构建机的 `.BUILDINFO` 软件清单并同步重建 `.MTREE`；从本机令牌文件读取 GitHub Token，创建草稿 Release、上传软件包附件并核对大小与 SHA256 后才发布，失败时保持草稿不发布半成品。 |
+| `updates/notes.txt` | GitHub Release 说明来源；发布脚本将其写入 Release 正文。 |
 | `packaging/plasma-nm/` / `packaging/build-plasma-nm.sh` | 随主包分发的 `plasma-nm` 私有补丁库、补丁、重建 PKGBUILD 与说明；维护者重建用，不产生需要用户单独安装的包。 |
+
+维护者发布（GitHub Releases）：先更新 `updates/notes.txt` 和版本号（`PKGBUILD`、`app_updater.py`、`update-application.py` 必须一致），运行 `./packaging/build-packages.sh` 生成本地包，然后以桌面用户执行 `./packaging/publish-release.py --package dist/mrid6-gpu-mode-switch-<版本>-x86_64.pkg.tar.zst`。脚本从令牌文件（`--token-file` 或 `MRID6_RELEASE_TOKEN_FILE`，不要通过命令行参数传 Token）读取 GitHub Token，先创建草稿 Release，上传附件并核对大小与 SHA256 后才正式发布；任何一步失败都不会发布半成品。安装包只保存在 Release 附件中，`dist/` 与旧更新清单不入库。
 
 源码安装/更新（备用）：
 
