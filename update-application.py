@@ -23,7 +23,7 @@ import urllib.parse
 import urllib.request
 
 PACKAGE_NAME = "mrid6-gpu-mode-switch"
-APP_VERSION = "2026.12.26-1"
+APP_VERSION = "2026.12.26-2"
 REPO = "vicseeyou/mrid6-module"
 API_ROOT = f"https://api.github.com/repos/{REPO}"
 RELEASES_LATEST_URL = f"{API_ROOT}/releases/latest"

@@ -92,7 +92,7 @@ ITEMS = (
     {
         "id": "wifi-hotspot",
         "title": "Wi‑Fi 热点恢复（WiFi-Share）",
-        "description": "恢复 WiFi-Share 备用配置、接口重建和信道同步。本软件包已内建 KDE 通用“热点”按钮修复：连接上游 Wi‑Fi 后直接点击网络菜单“热点”即可在 ap0 跟随上游信道启动，不断开 wlan0；系统 plasma-nm 升级到其他版本时会自动改用系统库，不影响 Plasma 启动。WiFi-Share 仍可手动连接；恢复不会断开当前连接或自动打开热点。",
+        "description": "恢复 WiFi-Share 备用配置、接口重建和信道同步。本软件包已内建 KDE 通用“热点”按钮修复：连接上游 Wi‑Fi 后直接点击网络菜单“热点”即可在 ap0 跟随上游信道启动，不断开 wlan0；系统 plasma-nm 升级到其他版本时会自动改用系统库，不影响 Plasma 启动。WiFi-Share 仍可手动连接；若上游现由 ap0 的普通配置承载，恢复会把上游切回 wlan0 并关闭 ap0 的自动连接（期间可能短暂切换网络）；不会自动打开热点。",
         "admin": True,
     },
 )
@@ -398,7 +398,7 @@ def hotspot_profile_issue(active_uuid, profiles_output):
             return _state("ok", "其他热点正在 ap0 运行", "当前 ap0 正在运行 KDE 创建的热点；它未必会在上游 Wi‑Fi 信道改变后自动同步。")
         return _state(
             "action", "ap0 正被其他连接占用",
-            "热点应由 ap0 提供、由 wlan0 连接上游。恢复会关闭 ap0 上普通 Wi‑Fi 配置的自动连接，但不会断开当前连接；随后可在 KDE 网络菜单点击“热点”（修复已随本软件包安装）或连接 WiFi-Share。",
+            "热点应由 ap0 提供、由 wlan0 连接上游。恢复会尝试先把上游切回 wlan0（可能短暂断网），再关闭 ap0 上普通 Wi‑Fi 配置的自动连接；随后可在 KDE 网络菜单点击“热点”（修复已随本软件包安装）或连接 WiFi-Share。",
         )
     for uuid, fields in profiles.items():
         if (uuid != WIFI_PROFILE_UUID and fields[0] == "ap0"
@@ -660,6 +660,11 @@ def describe_selection(selected, upstream=None):
     detail = "将执行：\n" + "\n".join("• " + name for name in names)
     if "wifi-hotspot" in selected:
         detail += f"\n\n上游 Wi-Fi 网卡：{upstream}"
+        detail += (
+            "\n如果当前上网的普通 Wi‑Fi 被错误绑定在 ap0 上，恢复会先把同一 Wi‑Fi 切回 "
+            "wlan0（已有同名配置时），再关闭 ap0 上的普通自动连接；切换期间可能短暂断网。"
+            "如果找不到同名 wlan0 配置，脚本会停止并保留当前连接，不会静默断网或修改其他网络。"
+        )
     if "kernel-dkms" in selected:
         detail += (
             "\n\n内核驱动只会为当前运行的内核构建；缺少 headers 或 DKMS 时尝试从软件源安装（需要联网）。"

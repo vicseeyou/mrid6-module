@@ -237,7 +237,7 @@ class KeyboardLightPanel(Gtk.Box):
         effects_actions.append(self.effect_start)
         effects_actions.append(self.effect_stop)
         self.append(effects_actions)
-        note = Gtk.Label(label="声音响应按音量、频段和低频起伏变色/变亮，不识别具体音符；仅采集默认输出 monitor，不采集麦克风或保存音频。切换播放设备后请重启灯效。灯光写入只在打开应用时授权一次，之后调整无需重复输入密码。", xalign=0, wrap=True)
+        note = Gtk.Label(label="声音响应按音量、频段和低频起伏变色/变亮，不识别具体音符；静音时保留可见微光，不会熄灭或接近全黑。仅采集默认输出 monitor，不采集麦克风或保存音频。切换播放设备后请重启灯效。灯光写入只在打开应用时授权一次，之后调整无需重复输入密码。", xalign=0, wrap=True)
         note.add_css_class("page-subtitle")
         self.append(note)
 

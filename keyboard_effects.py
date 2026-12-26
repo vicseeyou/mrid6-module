@@ -22,6 +22,9 @@ from privileged_session import HelperSession
 HELPER = "/usr/lib/mrid6-module/mrid6-gpu-mode-helper.py"
 RATE = 16000
 SAMPLES = 1600
+# Audio-reactive colour doubles as perceived brightness. Keep a visible low
+# glow in silence instead of driving the firmware down to near-black.
+AUDIO_MIN_BRIGHTNESS = 0.25
 
 
 def cycle_color(elapsed, period):
@@ -58,9 +61,10 @@ class AudioEnvelope:
             hue = sum(p * i for i, p in enumerate(powers)) / (4 * energy) * 0.8
             self.hue += (hue - self.hue) * 0.25
         # RGB scaling gives smooth perceived intensity without toggling the
-        # coarse 0..3 hardware brightness every frame. Avoid all-zero firmware
-        # colors, which some boards treat as a default rather than black.
-        return tuple(max(1, round(c * 255)) for c in colorsys.hsv_to_rgb(self.hue, 0.95, self.level))
+        # coarse 0..3 hardware brightness every frame. Keep a visible floor so
+        # silence dims the keyboard instead of looking like the backlight died.
+        value = AUDIO_MIN_BRIGHTNESS + (1.0 - AUDIO_MIN_BRIGHTNESS) * self.level
+        return tuple(max(1, round(c * 255)) for c in colorsys.hsv_to_rgb(self.hue, 0.95, value))
 
 
 def monitor_source():

@@ -12,17 +12,80 @@ import re
 import secrets
 import shutil
 import subprocess
+import time
 
 ROOT = Path(__file__).resolve().parent
 PROFILE = "5012d988-a027-49ea-b467-fd51262b5d7a"
 ENV = dict(os.environ, LC_ALL="C")
 
 
-def run(*args, check=True, quiet=False):
-    result = subprocess.run(args, check=check, capture_output=True, text=True, env=ENV, timeout=35)
+def run(*args, check=True, quiet=False, timeout=35):
+    result = subprocess.run(
+        args, check=check, capture_output=True, text=True, env=ENV, timeout=timeout,
+    )
     if result.stdout and not quiet:
         print(result.stdout.strip())
     return result
+
+
+def active_connection_uuid(interface, runner=run):
+    result = runner(
+        "/usr/bin/nmcli", "-g", "GENERAL.CON-UUID", "device", "show", interface,
+        check=False, quiet=True,
+    )
+    if result.returncode != 0:
+        return ""
+    return result.stdout.strip()
+
+
+def wifi_profiles(runner=run):
+    """Read ordinary Wi-Fi profile bindings without exposing any secrets."""
+    result = runner(
+        "/usr/bin/nmcli", "-g", "UUID", "connection", "show",
+        check=False, quiet=True,
+    )
+    if result.returncode != 0:
+        return {}
+    profiles = {}
+    for uuid in result.stdout.splitlines():
+        if not uuid.strip():
+            continue
+        details = runner(
+            "/usr/bin/nmcli", "-g",
+            "connection.interface-name,802-11-wireless.mode,connection.autoconnect,802-11-wireless.ssid",
+            "connection", "show", "uuid", uuid, check=False, quiet=True,
+        )
+        if details.returncode != 0 or not details.stdout:
+            continue
+        lines = details.stdout.rstrip("\n").split("\n")
+        if len(lines) != 4:
+            continue
+        interface, mode, autoconnect, ssid = lines
+        profiles[uuid.strip()] = {
+            "interface": interface,
+            "mode": mode,
+            "autoconnect": autoconnect,
+            "ssid": ssid,
+        }
+    return profiles
+
+
+def compatible_upstream_profile(profiles, active_uuid, upstream):
+    """Find a saved station profile for the upstream matching an occupied ap0."""
+    active = profiles.get(active_uuid)
+    if (not active or active["interface"] != "ap0" or active["mode"] == "ap"):
+        return None
+    matches = [
+        uuid for uuid, fields in profiles.items()
+        if uuid != active_uuid and uuid != PROFILE
+        and fields["interface"] == upstream
+        and fields["mode"] != "ap"
+        and fields["ssid"] == active["ssid"]
+    ]
+    matches.sort(key=lambda uuid: (
+        profiles[uuid]["autoconnect"].lower() not in ("yes", "是"), uuid,
+    ))
+    return matches[0] if matches else None
 
 
 def disable_ap_station_autoconnect(runner=run):
@@ -55,6 +118,182 @@ def disable_ap_station_autoconnect(runner=run):
     return changed
 
 
+def resolve_migration_candidate(profiles, active_uuid, upstream, channel):
+    """Return the wlan0 profile to activate when ap0 occupies upstream.
+
+    ``channel`` is the already detected upstream channel tuple/None.  When the
+    upstream is not connected and ap0 runs an ordinary station profile, migrate
+    only if a matching saved station profile exists for ``upstream``.
+    """
+    if channel:
+        return None
+    active = profiles.get(active_uuid)
+    if active and active["interface"] == "ap0" and active["mode"] != "ap":
+        candidate = compatible_upstream_profile(profiles, active_uuid, upstream)
+        if candidate:
+            return candidate
+        raise RuntimeError(
+            "ap0 正被普通 Wi‑Fi 占用，且没有找到与它同名、绑定 "
+            f"{upstream} 的已保存配置，无法自动把上游切回 {upstream}。"
+            f"请先在网络设置中把该 Wi‑Fi（SSID：{active['ssid']}）改为连接到 {upstream}，"
+            "或暂时断开它并连接上游后再重试；当前连接未被改动。"
+        )
+    raise RuntimeError("请先连接上游 Wi-Fi，再恢复热点。")
+
+
+def upstream_channel(interface, runner=run):
+    """Return (channel, frequency) for an active station, or None."""
+    result = runner(
+        "/usr/bin/iw", "dev", interface, "info", check=False, quiet=True,
+    )
+    info = result.stdout if result.returncode == 0 else ""
+    if not re.search(r"type managed\b", info):
+        return None
+    match = re.search(r"channel (\d+) \((\d+) MHz\)", info)
+    return tuple(map(int, match.groups())) if match else None
+
+
+def migrate_occupied_ap0(upstream, *, runner=run, wait=time.sleep):
+    """Retire an ordinary station profile holding the AP-only interface ap0.
+
+    The access-point interface is reserved for WiFi-Share.  This only acts when
+    ap0 is running an ordinary station profile.  If the configured upstream is
+    not connected yet, it first activates a matching saved station profile on
+    ``upstream`` so the network is reachable before the ap0 duplicate is retired.
+    """
+    previous_ap0 = runner(
+        "/usr/bin/nmcli", "-g", "GENERAL.CON-UUID", "device", "show", "ap0",
+        check=False, quiet=True,
+    )
+    active_uuid = previous_ap0.stdout.strip() if previous_ap0.returncode == 0 else ""
+    if not active_uuid:
+        return None
+    profiles = wifi_profiles(runner)
+    active = profiles.get(active_uuid)
+    if (not active or active["interface"] != "ap0"
+            or active["mode"] == "ap"):
+        return None
+    previous_active_auto = active["autoconnect"]
+    connected = upstream_channel(upstream, runner) is not None
+    candidate = None
+    previous_candidate_auto = None
+    if not connected:
+        candidate = compatible_upstream_profile(profiles, active_uuid, upstream)
+        if not candidate:
+            raise RuntimeError(
+                "ap0 正被普通 Wi-Fi 占用，且没有找到与它同名、绑定 "
+                f"{upstream} 的已保存配置，无法自动把上游切回 {upstream}。"
+                f"请先在网络设置中把该 Wi-Fi（SSID：{active['ssid']}）改为连接到 {upstream}，"
+                "或暂时断开它并连接上游后再重试；当前连接未被改动。"
+            )
+        previous_candidate_auto = profiles[candidate]["autoconnect"]
+    candidate_up = False
+    autoconnect_changed = False
+
+    def abort_migration():
+        # Restore the original station connection on ap0 first so a rollback
+        # never leaves the machine offline, then retire any temporary wlan0
+        # activation we created.
+        runner("/usr/bin/nmcli", "connection", "modify", "uuid", active_uuid,
+               "connection.autoconnect", previous_active_auto, check=False, quiet=True)
+        if active_connection_uuid("ap0", runner) != active_uuid:
+            runner("/usr/bin/nmcli", "--wait", "30", "connection", "up", "uuid",
+                   active_uuid, "ifname", "ap0", check=False, quiet=True)
+        if candidate and candidate_up:
+            runner("/usr/bin/nmcli", "connection", "down", "uuid", candidate,
+                   check=False, quiet=True)
+            runner("/usr/bin/nmcli", "connection", "modify", "uuid", candidate,
+                   "connection.autoconnect", previous_candidate_auto,
+                   check=False, quiet=True)
+
+    if candidate:
+        # Bring the true upstream up first; ap0 remains online until this works.
+        up = runner(
+            "/usr/bin/nmcli", "--wait", "45", "connection", "up", "uuid", candidate,
+            "ifname", upstream, check=False, quiet=True, timeout=50,
+        )
+        if up.returncode != 0:
+            detail = " ".join((up.stdout + " " + up.stderr).split()) or f"返回状态 {up.returncode}"
+            raise RuntimeError(
+                f"{upstream} 无法连接同一上游 Wi-Fi（{active['ssid']}）：{detail}。"
+                "当前 ap0 连接未被改动；请检查信号、密码或无线网卡状态后重试。"
+            )
+        candidate_up = True
+        try:
+            channel = None
+            for _ in range(20):
+                channel = upstream_channel(upstream, runner)
+                if channel:
+                    break
+                wait(0.5)
+            if not channel:
+                raise RuntimeError(
+                    f"{upstream} 已连接，但仍未读取到上游信道；当前 ap0 连接未被改动，请重试。"
+                )
+        except Exception:
+            abort_migration()
+            raise
+
+    # wlan0 is now carrying the upstream connection (or already did).  Retire
+    # the duplicate on ap0 so the dedicated AP interface is free for WiFi-Share.
+    try:
+        autoconnect_changed = True
+        disabled = runner("/usr/bin/nmcli", "connection", "modify", "uuid", active_uuid,
+                          "connection.autoconnect", "no", check=False, quiet=True)
+        if disabled.returncode != 0:
+            raise RuntimeError("无法关闭 ap0 普通配置的自动连接；已回滚切换，当前连接未变。")
+        down = runner("/usr/bin/nmcli", "--wait", "15", "connection", "down", "uuid",
+                      active_uuid, check=False, quiet=True)
+        if down.returncode != 0:
+            raise RuntimeError("无法断开 ap0 上的普通连接；已回滚切换，当前连接未变。")
+    except Exception:
+        if candidate_up or autoconnect_changed:
+            abort_migration()
+        raise
+    if candidate:
+        print(
+            f"已将上游 Wi-Fi（{active['ssid']}）从 ap0 切换到 {upstream}，"
+            "并关闭原 ap0 普通配置的自动连接。",
+            flush=True,
+        )
+    else:
+        print(
+            f"上游 Wi-Fi 已在 {upstream} 连接；已关闭并断开 ap0 上的普通连接"
+            f"（{active['ssid']}）。",
+            flush=True,
+        )
+    return {
+        "active_uuid": active_uuid,
+        "candidate": candidate,
+        "previous_candidate_auto": previous_candidate_auto,
+        "previous_active_auto": previous_active_auto,
+    }
+
+
+def rollback_migration(migration, runner=run):
+    if not migration:
+        return
+    active_uuid = migration["active_uuid"]
+    candidate = migration.get("candidate")
+    # Kill any temporary upstream activation, then restore the original connection.
+    if candidate:
+        runner("/usr/bin/nmcli", "connection", "down", "uuid", candidate,
+               check=False, quiet=True)
+        runner("/usr/bin/nmcli", "connection", "modify", "uuid", candidate,
+               "connection.autoconnect", migration["previous_candidate_auto"],
+               check=False, quiet=True)
+    runner("/usr/bin/nmcli", "connection", "modify", "uuid", active_uuid,
+           "connection.autoconnect", migration.get("previous_active_auto", "yes"),
+           check=False, quiet=True)
+    down_active = runner(
+        "/usr/bin/nmcli", "-g", "GENERAL.CON-UUID", "device", "show", "ap0",
+        check=False, quiet=True,
+    )
+    if (down_active.stdout.strip() if down_active.returncode == 0 else "") != active_uuid:
+        runner("/usr/bin/nmcli", "--wait", "30", "connection", "up", "uuid",
+               active_uuid, "ifname", "ap0", check=False, quiet=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--hotspot", action="store_true")
@@ -78,15 +317,32 @@ def main():
         if not Path("/usr/lib/mrid6-module/mrid6-module-tools/network/wifi-share-interface").is_file():
             raise SystemExit("缺少随“驯龙高手”软件包安装的热点接口组件，请重新安装软件包。")
         run("/usr/bin/systemctl", "is-active", "NetworkManager.service")
-        # Do not change the radio or activate anything while restoring configuration.
+        # Moving an occupied ap0 back to the configured upstream is explicit: it
+        # happens only when a matching saved station profile already exists.
         info = run("/usr/bin/iw", "dev", args.upstream, "info").stdout
         if not re.search(r"type managed\b", info):
             raise SystemExit("上游必须是无线客户端接口。")
-        match = re.search(r"channel (\d+) \((\d+) MHz\)", info)
-        if not match:
-            raise SystemExit("请先连接上游 Wi-Fi，再恢复热点。")
-        channel, frequency = map(int, match.groups())
-        if not (2400 < frequency < 2500 or 5000 < frequency < 5900):
+        detected_channel = upstream_channel(args.upstream)
+        migration_needed = False
+        profiles = wifi_profiles()
+        active_uuid = active_connection_uuid("ap0")
+        active = profiles.get(active_uuid)
+        occupied_ap0 = bool(
+            active and active["interface"] == "ap0" and active["mode"] != "ap"
+        )
+        if not detected_channel:
+            try:
+                if resolve_migration_candidate(
+                    profiles, active_uuid, args.upstream, detected_channel
+                ):
+                    migration_needed = True
+            except RuntimeError as exc:
+                raise SystemExit(str(exc)) from None
+        elif occupied_ap0:
+            # Upstream is already connected on wlan0, but ap0 is still held by
+            # a duplicate ordinary profile: retire it so hotspots can start.
+            migration_needed = True
+        if detected_channel and not (2400 < detected_channel[1] < 2500 or 5000 < detected_channel[1] < 5900):
             raise SystemExit("只支持已测试的 2.4/5GHz 上游。")
         capabilities = run("/usr/bin/iw", "list", quiet=True).stdout
         combinations = capabilities.split("valid interface combinations:", 1)[-1]
@@ -119,6 +375,7 @@ def main():
     ap_existed = Path("/sys/class/net/ap0").exists()
     previous_profile = None
     changed_ap_profiles = []
+    migration = None
     if existing.returncode == 0:
         previous_profile = run("/usr/bin/nmcli", "-g",
                                "connection.autoconnect,802-11-wireless.band,802-11-wireless.channel",
@@ -150,6 +407,14 @@ def main():
     ]
     psk = None
     try:
+        if migration_needed:
+            migration = migrate_occupied_ap0(args.upstream)
+        channel = upstream_channel(args.upstream)
+        if not channel:
+            raise RuntimeError("仍未能读取上游 Wi-Fi 信道，请确认上游连接正常后重试。")
+        channel_id, frequency = channel
+        if not (2400 < frequency < 2500 or 5000 < frequency < 5900):
+            raise RuntimeError("只支持已测试的 2.4/5GHz 上游。")
         config = {"upstream": args.upstream, "ap": "ap0", "profile": PROFILE}
         install((json.dumps(config) + "\n").encode(), "/etc/mrid6-module/wifi-share.json", 0o644)
         # The interface helper is part of the fixed toolkit installed by the
@@ -170,14 +435,14 @@ def main():
             run("/usr/bin/nmcli", "connection", "add", "type", "wifi", "ifname", "ap0", "con-name", "WiFi-Share",
                 "connection.uuid", PROFILE, "connection.permissions", "user:" + user.pw_name,
                 "connection.autoconnect", "no", "ssid", "CachyOS-Hotspot", "802-11-wireless.mode", "ap",
-                "802-11-wireless.band", "a" if frequency > 5000 else "bg", "802-11-wireless.channel", str(channel),
+                "802-11-wireless.band", "a" if frequency > 5000 else "bg", "802-11-wireless.channel", str(channel_id),
                 "802-11-wireless-security.key-mgmt", "wpa-psk", "802-11-wireless-security.proto", "rsn",
                 "802-11-wireless-security.pairwise", "ccmp", "802-11-wireless-security.group", "ccmp",
                 "802-11-wireless-security.psk", psk, "ipv4.method", "shared", "ipv4.addresses", "10.42.0.1/24",
                 "ipv4.never-default", "yes", "ipv6.method", "disabled")
             profile_created = True
         run("/usr/bin/nmcli", "connection", "modify", "uuid", PROFILE, "connection.autoconnect", "no",
-            "802-11-wireless.band", "a" if frequency > 5000 else "bg", "802-11-wireless.channel", str(channel))
+            "802-11-wireless.band", "a" if frequency > 5000 else "bg", "802-11-wireless.channel", str(channel_id))
         changed_ap_profiles = disable_ap_station_autoconnect()
         for rule in rules:
             result = run("/usr/bin/ufw", *rule, quiet=True)
@@ -207,6 +472,7 @@ def main():
             run("/usr/bin/systemctl", "disable", "wifi-share-interface.service", check=False, quiet=True)
         if pre_down_created:
             link.unlink(missing_ok=True)
+        rollback_migration(migration)
         for target, saved, present in reversed(file_records):
             target.unlink(missing_ok=True)
             if present:
@@ -219,9 +485,9 @@ def main():
         raise
     if psk:
         print("新热点密码（请自行保存）：" + psk)
-    print("热点配置已恢复，不自动启动热点，也不切换上游网络。备份：" + str(state))
+    print("热点配置已恢复，不会自动启动热点。备份：" + str(state))
     if changed_ap_profiles:
-        print(f"已关闭 {len(changed_ap_profiles)} 个绑定 ap0 的普通 Wi‑Fi 配置的自动连接；未断开现有连接。")
+        print(f"已关闭 {len(changed_ap_profiles)} 个绑定 ap0 的普通 Wi‑Fi 配置的自动连接。")
     print("桌面用户可在网络菜单连接 WiFi-Share；如接口暂未出现，请重启后再试。")
 
 

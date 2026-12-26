@@ -284,6 +284,7 @@ class OtherProbeTest(unittest.TestCase):
             "other-uuid", "other-uuid:wlan0:infrastructure:yes\n"
         )
         self.assertEqual(result["state"], "action")
+        self.assertIn("先把上游切回 wlan0", result["detail"])
         self.assertIn("修复已随本软件包安装", result["detail"])
 
     def test_hotspot_probe_detects_ap0_station_autoconnect(self):

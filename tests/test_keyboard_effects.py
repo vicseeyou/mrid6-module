@@ -41,15 +41,20 @@ class EffectsTest(unittest.TestCase):
         self.assertGreater(blue[2], blue[1])
         self.assertEqual(red, effects.cycle_color(12, 12))
 
-    def test_audio_envelope_bounded_and_silence_fades(self):
+    def test_audio_envelope_bounded_and_silence_has_visible_floor(self):
         envelope = effects.AudioEnvelope()
         silence = envelope.color([0] * effects.SAMPLES, 3)
         self.assertTrue(all(0 <= c <= 255 for c in silence))
+        self.assertGreaterEqual(max(silence), 60)
         tone = [round(12000 * math.sin(2 * math.pi * 100 * i / effects.RATE))
                 for i in range(effects.SAMPLES)]
         color = envelope.color(tone, 3)
         self.assertTrue(all(0 <= c <= 255 for c in color))
         self.assertGreater(max(color), max(silence))
+        # Even after quiet audio the floor keeps the whole keyboard visibly lit.
+        for _ in range(5):
+            color = envelope.color([0] * effects.SAMPLES, 3)
+            self.assertGreaterEqual(max(color), 60)
 
     def test_audio_envelope_stays_bounded_for_loud_and_odd_input(self):
         envelope = effects.AudioEnvelope()

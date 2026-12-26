@@ -15,7 +15,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-APP_VERSION = "2026.12.26-1"
+APP_VERSION = "2026.12.26-2"
 PACKAGE_NAME = "mrid6-gpu-mode-switch"
 REPO = "vicseeyou/mrid6-module"
 API_ROOT = f"https://api.github.com/repos/{REPO}"
