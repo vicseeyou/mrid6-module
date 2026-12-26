@@ -1,0 +1,11 @@
+PACKAGE_NAME="mrid6-bitland"
+PACKAGE_VERSION="@VERSION@"
+BUILT_MODULE_NAME[0]="bitland-mifs-wmi"
+DEST_MODULE_LOCATION[0]="/updates"
+AUTOINSTALL="yes"
+
+MAKE[0]="make -C /lib/modules/${kernelver}/build M=${dkms_tree}/${PACKAGE_NAME}/${PACKAGE_VERSION}/build"
+if grep -q '^CONFIG_CC_IS_CLANG=y$' "/lib/modules/${kernelver}/build/.config"; then
+    MAKE[0]+=" LLVM=1"
+fi
+MAKE[0]+=" modules"

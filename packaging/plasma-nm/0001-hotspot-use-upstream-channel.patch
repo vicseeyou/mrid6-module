@@ -1,0 +1,238 @@
+--- a/libs/handler.cpp
++++ b/libs/handler.cpp
+@@ -31,6 +31,7 @@
+ #include <QDBusPendingReply>
+ #include <QDBusReply>
+ #include <QFile>
++#include <QFileInfo>
+ #include <QIcon>
+ #include <QStringBuilder>
+ 
+@@ -774,41 +775,156 @@
+     createHotspotInternal();
+ }
+ 
++namespace
++{
++QString wirelessRadioId(const NetworkManager::Device::Ptr &device)
++{
++    const QString interfaceName = device->interfaceName();
++    if (!interfaceName.isEmpty()) {
++        const QFileInfo phy(QStringLiteral("/sys/class/net/%1/phy80211").arg(interfaceName));
++        const QString phyPath = phy.canonicalFilePath();
++        if (!phyPath.isEmpty()) {
++            return phyPath;
++        }
++    }
++    if (!device->physicalPortId().isEmpty()) {
++        return device->physicalPortId();
++    }
++    return {};
++}
++
++bool sharesWirelessRadio(const NetworkManager::Device::Ptr &first, const NetworkManager::Device::Ptr &second)
++{
++    if (!first || !second) {
++        return false;
++    }
++    if (first == second || first->interfaceName() == second->interfaceName()) {
++        return true;
++    }
++    const QString firstRadio = wirelessRadioId(first);
++    const QString secondRadio = wirelessRadioId(second);
++    return !firstRadio.isEmpty() && firstRadio == secondRadio;
++}
++
++struct HotspotChannel {
++    NetworkManager::WirelessSetting::FrequencyBand band = NetworkManager::WirelessSetting::Automatic;
++    quint32 channel = 0;
++};
++
++HotspotChannel hotspotChannelForFrequency(int frequency)
++{
++    const bool band2Ghz = frequency >= 2400 && frequency < 2500;
++    const bool band5Ghz = frequency >= 5000 && frequency < 5900;
++    if (!band2Ghz && !band5Ghz) {
++        return {};
++    }
++    const int channel = NetworkManager::findChannel(frequency);
++    const auto band = NetworkManager::findFrequencyBand(frequency);
++    if (channel <= 0 || (band2Ghz && band != NetworkManager::WirelessSetting::Bg)
++        || (band5Ghz && band != NetworkManager::WirelessSetting::A)) {
++        return {};
++    }
++    return {band, static_cast<quint32>(channel)};
++}
++
++bool supportsBand(const NetworkManager::WirelessDevice::Ptr &device, NetworkManager::WirelessSetting::FrequencyBand band)
++{
++    const auto capabilities = device->wirelessCapabilities();
++    if (!capabilities.testFlag(NetworkManager::WirelessDevice::FreqValid)) {
++        return true;
++    }
++    if (band == NetworkManager::WirelessSetting::A) {
++        return capabilities.testFlag(NetworkManager::WirelessDevice::Freq5Ghz);
++    }
++    if (band == NetworkManager::WirelessSetting::Bg) {
++        return capabilities.testFlag(NetworkManager::WirelessDevice::Freq2Ghz);
++    }
++    return false;
++}
++}
++
+ QCoro::Task<> Handler::createHotspotInternal()
+ {
+     bool foundInactive = false;
+     bool useApMode = false;
+     NetworkManager::WirelessDevice::Ptr wifiDev;
++    NetworkManager::WirelessDevice::Ptr upstreamDev;
++    NetworkManager::WirelessDevice::Ptr apDev;
++    const auto devices = NetworkManager::networkInterfaces();
++
++    // Find an active station interface and an idle AP interface on the same
++    // radio. On hardware that only permits concurrent managed+AP operation on
++    // one channel, the hotspot must use the upstream station's channel.
++    for (const NetworkManager::Device::Ptr &device : devices) {
++        if (device->type() != NetworkManager::Device::Wifi) {
++            continue;
++        }
++        NetworkManager::WirelessDevice::Ptr candidate = device.objectCast<NetworkManager::WirelessDevice>();
++        if (!candidate) {
++            continue;
++        }
++        if (candidate->isActive()) {
++            const auto active = candidate->activeConnection();
++            const auto settings = active && active->connection() ? active->connection()->settings() : NetworkManager::ConnectionSettings::Ptr();
++            const auto wireless = settings
++                ? settings->setting(NetworkManager::Setting::Wireless).dynamicCast<NetworkManager::WirelessSetting>()
++                : NetworkManager::WirelessSetting::Ptr();
++            if (!upstreamDev && wireless && wireless->mode() == NetworkManager::WirelessSetting::Infrastructure) {
++                upstreamDev = candidate;
++            }
++        } else if (candidate->wirelessCapabilities().testFlag(NetworkManager::WirelessDevice::ApCap)) {
++            // Prefer the dedicated ap0 interface when more than one idle
++            // AP-capable interface is present.
++            if (!apDev || candidate->interfaceName() == QLatin1String("ap0")) {
++                apDev = candidate;
++            }
++        }
++    }
++    if (upstreamDev && apDev && sharesWirelessRadio(upstreamDev, apDev)) {
++        wifiDev = apDev;
++    }
++    if (upstreamDev && !wifiDev) {
++        // Never replace the active upstream station when this radio has a
++        // separate interface (for example ap0) that is simply busy right now.
++        bool hasOtherRadioInterface = false;
++        for (const NetworkManager::Device::Ptr &device : devices) {
++            if (device != upstreamDev && device->type() == NetworkManager::Device::Wifi
++                && sharesWirelessRadio(upstreamDev, device)) {
++                hasOtherRadioInterface = true;
++                break;
++            }
++        }
++        if (hasOtherRadioInterface) {
++            qCWarning(PLASMA_NM_LIBS_LOG) << "Failed to create hotspot: no idle AP-capable interface on the upstream radio";
++            co_return;
++        }
++    }
+ 
+-    NetworkManager::ConnectionSettings::Ptr connectionSettings;
+-    connectionSettings = NetworkManager::ConnectionSettings::Ptr(new NetworkManager::ConnectionSettings(NetworkManager::ConnectionSettings::Wireless));
+-
+-    NetworkManager::WirelessSetting::Ptr wifiSetting =
+-        connectionSettings->setting(NetworkManager::Setting::Wireless).dynamicCast<NetworkManager::WirelessSetting>();
+-    wifiSetting->setMode(NetworkManager::WirelessSetting::Adhoc);
+-    wifiSetting->setSsid(Configuration::self().hotspotName().toUtf8());
+-
+-    for (const NetworkManager::Device::Ptr &device : NetworkManager::networkInterfaces()) {
+-        if (device->type() == NetworkManager::Device::Wifi) {
++    if (!wifiDev) {
++        for (const NetworkManager::Device::Ptr &device : devices) {
++            if (device->type() != NetworkManager::Device::Wifi) {
++                continue;
++            }
+             wifiDev = device.objectCast<NetworkManager::WirelessDevice>();
+-            if (wifiDev) {
+-                if (!wifiDev->isActive()) {
+-                    foundInactive = true;
+-                } else {
+-                    // Prefer previous device if it was inactive
+-                    if (foundInactive) {
+-                        break;
+-                    }
++            if (!wifiDev) {
++                continue;
++            }
++            if (!wifiDev->isActive()) {
++                foundInactive = true;
++            } else {
++                // Prefer previous device if it was inactive
++                if (foundInactive) {
++                    break;
+                 }
++            }
+ 
+-                if (wifiDev->wirelessCapabilities().testFlag(NetworkManager::WirelessDevice::ApCap)) {
+-                    useApMode = true;
+-                }
++            if (wifiDev->wirelessCapabilities().testFlag(NetworkManager::WirelessDevice::ApCap)) {
++                useApMode = true;
++            }
+ 
+-                // We prefer inactive wireless card with AP capabilities
+-                if (foundInactive && useApMode) {
+-                    break;
+-                }
++            // We prefer inactive wireless card with AP capabilities
++            if (foundInactive && useApMode) {
++                break;
+             }
+         }
+     }
+@@ -818,9 +934,45 @@
+         co_return;
+     }
+ 
++    NetworkManager::ConnectionSettings::Ptr connectionSettings;
++    connectionSettings = NetworkManager::ConnectionSettings::Ptr(new NetworkManager::ConnectionSettings(NetworkManager::ConnectionSettings::Wireless));
++
++    NetworkManager::WirelessSetting::Ptr wifiSetting =
++        connectionSettings->setting(NetworkManager::Setting::Wireless).dynamicCast<NetworkManager::WirelessSetting>();
++    wifiSetting->setMode(NetworkManager::WirelessSetting::Adhoc);
++    wifiSetting->setSsid(Configuration::self().hotspotName().toUtf8());
++
+     wifiSetting->setInitialized(true);
++    if (wifiDev->wirelessCapabilities().testFlag(NetworkManager::WirelessDevice::ApCap)) {
++        useApMode = true;
++    }
+     wifiSetting->setMode(useApMode ? NetworkManager::WirelessSetting::Ap : NetworkManager::WirelessSetting::Adhoc);
+ 
++    if (useApMode && upstreamDev && sharesWirelessRadio(upstreamDev, wifiDev)) {
++        HotspotChannel channel;
++        const NetworkManager::AccessPoint::Ptr upstreamAp = upstreamDev->activeAccessPoint();
++        if (upstreamAp && upstreamAp->frequency() > 0) {
++            channel = hotspotChannelForFrequency(upstreamAp->frequency());
++        }
++        if (channel.channel == 0) {
++            const auto upstreamActive = upstreamDev->activeConnection();
++            const auto upstreamSettings = upstreamActive && upstreamActive->connection()
++                ? upstreamActive->connection()->settings()
++                : NetworkManager::ConnectionSettings::Ptr();
++            const auto upstreamWireless = upstreamSettings
++                ? upstreamSettings->setting(NetworkManager::Setting::Wireless).dynamicCast<NetworkManager::WirelessSetting>()
++                : NetworkManager::WirelessSetting::Ptr();
++            if (upstreamWireless && upstreamWireless->channel() > 0
++                && upstreamWireless->band() != NetworkManager::WirelessSetting::Automatic) {
++                channel = {upstreamWireless->band(), upstreamWireless->channel()};
++            }
++        }
++        if (channel.channel > 0 && supportsBand(wifiDev, channel.band)) {
++            wifiSetting->setBand(channel.band);
++            wifiSetting->setChannel(channel.channel);
++        }
++    }
++
+     if (!Configuration::self().hotspotPassword().isEmpty()) {
+         NetworkManager::WirelessSecuritySetting::Ptr wifiSecurity =
+             connectionSettings->setting(NetworkManager::Setting::WirelessSecurity).dynamicCast<NetworkManager::WirelessSecuritySetting>();

@@ -1,0 +1,119 @@
+# Maintainer: local build
+pkgname=mrid6-gpu-mode-switch
+pkgver=2026.12.20
+pkgrel=5
+pkgdesc="驯龙高手: MRID6 GPU mode, keyboard light and system repair center"
+arch=('x86_64')
+url=""
+license=('GPL-2.0-or-later')
+depends=('python' 'python-gobject' 'gtk4' 'gtk3' 'libayatana-appindicator' 'polkit'
+         'desktop-file-utils' 'hicolor-icon-theme' 'libpulse'
+         'power-profiles-daemon' 'upower' 'networkmanager'
+         'dkms' 'iw' 'dnsmasq' 'nftables' 'ufw' 'iproute2')
+optdepends=('plasma-workspace: KDE Plasma（启用通用热点按钮的同信道修复）'
+            'linux-cachyos-headers: 当前 CachyOS 内核的 DKMS 构建头文件'
+            'linux-cachyos-lts-headers: CachyOS LTS 内核的 DKMS 构建头文件')
+makedepends=('python')
+options=(!strip)
+install=mrid6-gpu-mode-switch.install
+
+package() {
+  local src
+  src="$(realpath "$startdir/../..")"
+  local app="/usr/lib/mrid6-gpu-mode-switch"
+  install -d "$pkgdir$app/tools" "$pkgdir/usr/share/applications" \
+    "$pkgdir/usr/share/icons/hicolor/scalable/apps" \
+    "$pkgdir/usr/lib/mrid6-module/mrid6-module-tools/network" \
+    "$pkgdir/usr/lib/systemd/user/plasma-plasmashell.service.d"
+
+  # 驯龙高手 GTK4 UI, tray, keyboard effects, maintenance UI
+  install -m 0644 "$src/gpu-mode-switch.py" "$pkgdir$app/"
+  install -m 0644 "$src/app_icon.py" "$pkgdir$app/"
+  install -m 0644 "$src/long.svg" "$pkgdir$app/"
+  install -m 0644 "$src/keyboard_light_panel.py" "$pkgdir$app/"
+  install -m 0644 "$src/keyboard_effects.py" "$pkgdir$app/"
+  install -m 0644 "$src/privileged_session.py" "$pkgdir$app/"
+  install -m 0644 "$src/tray-app.py" "$pkgdir$app/"
+  install -m 0644 "$src/ui_theme.py" "$pkgdir$app/"
+  install -m 0644 "$src/maintenance_panel.py" "$pkgdir$app/"
+  install -m 0644 "$src/system_maintenance.py" "$pkgdir$app/"
+  install -m 0644 "$src/app_updater.py" "$pkgdir$app/"
+
+  # Root-owned application updater (fixed release source and verification)
+  install -m 0755 "$src/update-application.py" "$pkgdir/usr/lib/mrid6-module/mrid6-module-tools/update-application.py"
+
+  # Fallback power-profile installer bundled in app tools
+  install -m 0755 "$src/install-system-maintenance.py" "$pkgdir$app/"
+  install -m 0755 "$src/install-power-profile-sync.sh" "$pkgdir$app/tools/"
+  install -m 0644 "$src/power-profile-sync.py" "$pkgdir$app/tools/"
+  install -m 0644 "$src/mrid6-power-profile-sync.service" "$pkgdir$app/tools/"
+
+  # System-level power-profile sync service (enabled per user from the app)
+  install -m 0644 "$src/power-profile-sync.py" "$pkgdir/usr/lib/mrid6-module/power-profile-sync.py"
+  install -m 0644 "$src/mrid6-power-profile-sync.service" "$pkgdir/usr/lib/systemd/user/mrid6-power-profile-sync.service"
+
+  # KDE generic-hotspot fix: private patched plasma-nm library loaded only by the
+  # Plasma user service when the system plasma-nm package is still 6.8.4.
+  install -m 0755 "$src/mrid6-plasmashell-launcher.sh" \
+    "$pkgdir$app/mrid6-plasmashell-launcher"
+  install -Dm 0644 "$src/packaging/plasma-nm/libplasmanm_internal.so" \
+    "$pkgdir$app/plasma-nm/libplasmanm_internal.so"
+  install -m 0644 "$src/packaging/plasma-nm/plasma-plasmashell.service.d/mrid6-plasma-nm.conf" \
+    "$pkgdir/usr/lib/systemd/user/plasma-plasmashell.service.d/mrid6-plasma-nm.conf"
+
+  # Fixed-scope root helper and maintenance toolkit
+  install -m 0755 "$src/gpu-mode-helper.py" "$pkgdir/usr/lib/mrid6-module/mrid6-gpu-mode-helper.py"
+  install -m 0755 "$src/system_maintenance_dispatcher.py" "$pkgdir/usr/lib/mrid6-module/mrid6-module-maintenance.py"
+  install -m 0755 "$src/gpu-mode-helper.py" "$pkgdir/usr/lib/mrid6-module/mrid6-module-tools/gpu-mode-helper.py"
+  install -m 0755 "$src/install-kernel-dkms.py" "$pkgdir/usr/lib/mrid6-module/mrid6-module-tools/install-kernel-dkms.py"
+  install -m 0644 "$src/bitland-mifs-wmi.c" "$pkgdir/usr/lib/mrid6-module/mrid6-module-tools/bitland-mifs-wmi.c"
+  install -m 0644 "$src/Makefile" "$pkgdir/usr/lib/mrid6-module/mrid6-module-tools/Makefile"
+  install -m 0644 "$src/dkms.conf.in" "$pkgdir/usr/lib/mrid6-module/mrid6-module-tools/dkms.conf.in"
+  install -m 0755 "$src/repair-upower.py" "$pkgdir/usr/lib/mrid6-module/mrid6-module-tools/repair-upower.py"
+  install -m 0755 "$src/fix-resolved-dns.py" "$pkgdir/usr/lib/mrid6-module/mrid6-module-tools/fix-resolved-dns.py"
+  install -m 0755 "$src/restore-network.py" "$pkgdir/usr/lib/mrid6-module/mrid6-module-tools/restore-network.py"
+  install -m 0755 "$src/network/90-wifi-share" "$pkgdir/usr/lib/mrid6-module/mrid6-module-tools/network/90-wifi-share"
+  install -m 0755 "$src/network/wifi-share-interface" "$pkgdir/usr/lib/mrid6-module/mrid6-module-tools/network/wifi-share-interface"
+  install -m 0644 "$src/network/wifi-share-interface.service" "$pkgdir/usr/lib/mrid6-module/mrid6-module-tools/network/wifi-share-interface.service"
+
+  install -m 0644 "$src/long.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/org.mrid6.GpuModeSwitch.svg"
+
+  cat > "$pkgdir/usr/share/applications/mrid6-gpu-mode-switch.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=驯龙高手
+Name[en]=Dragon Tamer
+Comment=管理 MRID6 显卡模式与键盘灯；关闭窗口后继续在托盘后台运行
+Exec=/usr/bin/python3 "$app/gpu-mode-switch.py"
+Icon=org.mrid6.GpuModeSwitch
+Terminal=false
+Categories=Settings;HardwareSettings;
+Keywords=驯龙高手;显卡;键盘灯;MRID6;蛟龙;
+StartupNotify=true
+StartupWMClass=org.mrid6.GpuModeSwitch
+DESKTOP
+  cat > "$pkgdir/usr/share/applications/mrid6-tray.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=驯龙高手托盘
+Exec=/usr/bin/python3 "$app/tray-app.py"
+Icon=org.mrid6.GpuModeSwitch
+Terminal=false
+NoDisplay=true
+Categories=Settings;HardwareSettings;
+DESKTOP
+}
+
+post_install() {
+  cat <<'MSG'
+驯龙高手已安装，其中已包含 KDE 通用“热点”按钮修复，不需要再安装 plasma-nm 本地包。
+请注销重新登录（或重启 Plasma）使修复生效。
+打开应用后进入“设置与修复”页，按需要安装/启用：
+- 显卡与键盘授权组件、内核驱动（当前运行内核）、UPower、DNS、Wi-Fi 热点
+- 电源档同步服务（用户级，不需要管理员密码）
+首次打开应用或执行需要管理员权限的修复时，系统会请求一次授权密码。
+MSG
+}
+post_upgrade() {
+  post_install
+}

@@ -1,0 +1,14 @@
+[Unit]
+Description=Create the dedicated Wi-Fi sharing interface
+BindsTo=sys-subsystem-net-devices-wlan0.device
+After=sys-subsystem-net-devices-wlan0.device
+Before=NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/mrid6-module/mrid6-module-tools/network/wifi-share-interface
+RemainAfterExit=yes
+TimeoutStartSec=15
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,77 @@
+#!/usr/bin/python3 -I
+"""Keep the manual hotspot profile on the upstream radio's channel."""
+import os
+import re
+import subprocess
+import sys
+import json
+from pathlib import Path
+
+CONFIG = json.loads(Path("/etc/mrid6-module/wifi-share.json").read_text())
+PROFILE = CONFIG["profile"]
+UPSTREAM = CONFIG["upstream"]
+AP = CONFIG["ap"]
+ENV = dict(os.environ, LC_ALL="C")
+
+
+def run(args, check=True):
+    return subprocess.run(
+        args, env=ENV, capture_output=True, text=True, timeout=12, check=check,
+    )
+
+
+def active():
+    result = run(
+        ["/usr/bin/nmcli", "-g", "GENERAL.CON-UUID", "device", "show", AP],
+        check=False,
+    )
+    return result.returncode == 0 and result.stdout.strip() == PROFILE
+
+
+def stop():
+    if active():
+        # Do not wait for another dispatcher event while handling pre-down.
+        run(["/usr/bin/nmcli", "--wait", "0", "connection", "down", "uuid", PROFILE])
+        print("WiFi-Share: stopped hotspot before upstream disconnect/change.", flush=True)
+
+
+def main():
+    if len(sys.argv) != 3 or sys.argv[1] != UPSTREAM:
+        return
+    event = sys.argv[2]
+    if event in ("pre-down", "down"):
+        stop()
+        return
+    if event not in ("up", "dhcp4-change", "reapply"):
+        return
+    info = run(["/usr/bin/iw", "dev", UPSTREAM, "info"]).stdout
+    match = re.search(r"channel (\d+) \((\d+) MHz\)", info)
+    if not match:
+        return
+    channel, frequency = map(int, match.groups())
+    if 2400 < frequency < 2500:
+        band = "bg"
+    elif 5000 < frequency < 5900:
+        band = "a"
+    else:
+        stop()
+        print("WiFi-Share: this upstream band is not configured for sharing.", flush=True)
+        return
+    if active():
+        ap = run(["/usr/bin/iw", "dev", AP, "info"]).stdout
+        ap_channel = re.search(r"channel (\d+) \((\d+) MHz\)", ap)
+        if ap_channel and int(ap_channel.group(2)) != frequency:
+            stop()
+    # Changing the saved profile never restarts the upstream or auto-starts the AP.
+    run([
+        "/usr/bin/nmcli", "connection", "modify", "uuid", PROFILE,
+        "802-11-wireless.band", band, "802-11-wireless.channel", str(channel),
+    ])
+    print(f"WiFi-Share: saved upstream band={band}, channel={channel}; manual start only.", flush=True)
+
+
+try:
+    main()
+except (OSError, subprocess.SubprocessError) as error:
+    print(f"WiFi-Share: {error}", file=sys.stderr)
+    raise SystemExit(1)
